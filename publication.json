@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:07.390481+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:47:51.435354+00:00",
+    "coverArtUpdatedAt": "2026-12-01T21:58:40.592488+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:47:51.425887+00:00",
+      "deployedAt": "2026-12-01T21:58:40.580046+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Launch characters with a slingshot, topple structures, and complete each challenge with limited shots.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:47:52.035Z",
-  "sourceCommit": "020b101ab5d0cf0f7098fe89bf25cecdf3a0cc82",
-  "bytesReceived": 1362445,
-  "archiveSha256": "fb631fd9a0a165aeb0c240a8cba06c97797c75b671cec4141670ca42661f40a3",
+  "publishedAt": "2026-12-01T21:58:40.682Z",
+  "sourceCommit": "3e37fd71b6374af92b3d24028687d6a76ecb1f24",
+  "bytesReceived": 1362488,
+  "archiveSha256": "8d111d8db4ce179d4ff5fbf46b0030c8cdb29cbfce87d0ce981070d49e568161",
   "indexSha256": "5857077d1d814f4001a6df4bb5df66f012a2c4701a5000756cd2ca99e4661afd",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 1362445,
+    "bytesReceived": 1362488,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
