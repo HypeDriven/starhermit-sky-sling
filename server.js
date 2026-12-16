@@ -71,7 +71,7 @@ function rateOk(ip) {
 function validateSubmission(body) {
   if (!body || typeof body !== 'object') return { ok: false, error: 'malformed' };
   var env = body.envelope;
-  if (!env || env.version !== R.RULES_VERSION) return { ok: false, error: 'stale-version' };
+  if (!env || !R.supportsReplayVersion(env.version)) return { ok: false, error: 'stale-version' };
   if (typeof body.score !== 'number' || body.score < 0 || body.score > 1000000) {
     return { ok: false, error: 'implausible-score' };
   }

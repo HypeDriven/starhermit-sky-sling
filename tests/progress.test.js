@@ -24,7 +24,7 @@ test('empty and normalized documents are checksummed', function () {
   assert.deepStrictEqual(n.stars, { 0: 3 });
   assert.deepStrictEqual(n.bestScores, { 0: 2700 });
   assert.deepStrictEqual(n.achievements, { 'first-clear': true });
-  assert.deepStrictEqual(n.counters, { launches: 7, clears: 0, streak: 0 });
+  assert.deepStrictEqual(n.counters, { launches: 7, clears: 0, streak: 0, classicClears: 0, gliderClears: 0, heavyClears: 0 });
   assert.strictEqual(n.sum, P.checksum(n));
 });
 
@@ -37,7 +37,7 @@ test('merge matches session.adoptProgress (two devices)', function () {
   assert.ok(s.adoptProgress(JSON.parse(JSON.stringify(remote))));
   assert.ok(P.same(merged, s.progress), JSON.stringify([merged, s.progress]));
   assert.deepStrictEqual(merged.stars, { 0: 3, 1: 2, 2: 1 });
-  assert.deepStrictEqual(merged.counters, { launches: 30, clears: 2, streak: 2 });
+  assert.deepStrictEqual(merged.counters, { launches: 30, clears: 2, streak: 2, classicClears: 0, gliderClears: 0, heavyClears: 0 });
   assert.ok(P.same(P.mergeProgress(merged, merged), merged), 'merging the same twice changes nothing');
 });
 

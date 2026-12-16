@@ -92,6 +92,82 @@ test('rules: velocity quantization is stable', function () {
   assert.strictEqual(st.bird.vy, 8);
 });
 
+test('rules: shot choices change trajectory and replay deterministically', function () {
+  var level = C.getLevel(0);
+  var states = {};
+  ['classic', 'glider', 'heavy'].forEach(function (shot) {
+    var state = states[shot] = R.createState(level);
+    var initialHash = R.hash(state);
+    assert.ok(R.applyCommand(state, { id: 'a', type: 'launch', vx: 7, vy: 8, shot: shot }).ok);
+    for (var i = 0; i < 30; i++) R.tick(state);
+    var settled = R.deserialize(level, R.serialize(state));
+    R.resolve(settled);
+    var replay = R.replay(level, { version: R.RULES_VERSION, initialHash: initialHash,
+      commands: state.log, hashes: [R.hash(settled)] });
+    assert.ok(replay.ok, replay.reason);
+    assert.strictEqual(state.shotsUsed, 1);
+    assert.strictEqual(state.log[0].shot, shot === 'classic' ? undefined : shot);
+  });
+  assert.ok(states.glider.bird.y > states.classic.bird.y);
+  assert.ok(states.classic.bird.y > states.heavy.bird.y);
+  var state = R.createState(level);
+  assert.strictEqual(R.applyCommand(state, { type: 'launch', vx: 7, vy: 8, shot: 'constructor' }).reason, 'unknown-shot');
+  assert.strictEqual(state.shotsUsed, 0);
+});
+
+test('rules: material matchups - Skim shatters ice and pierces wood, Tuck breaks stone, Pip is unchanged', function () {
+  function hit(shot, mat) {
+    var level = { seed: 1, index: 0, shots: 1, blocks: [{ x: 2.8, y: 2.2, w: 0.6, h: 0.6, mat: mat }], targets: [{ x: 40, y: 5, r: 0.4 }] };
+    var st = R.createState(level);
+    assert.ok(R.applyCommand(st, { id: 'm', type: 'launch', vx: 10, vy: 0, shot: shot }).ok);
+    var dmg = 0, speedAfter = 0;
+    for (var i = 0; i < 120 && !dmg; i++) {
+      R.tick(st);
+      if (st.blocks[0].hp < R.MAT[mat].hp) dmg = R.MAT[mat].hp - st.blocks[0].hp;
+    }
+    speedAfter = Math.hypot(st.bird.vx, st.bird.vy);
+    return { dmg: dmg, speed: speedAfter };
+  }
+  assert.ok(hit('glider', 'ice').dmg > 0);
+  // same-material comparison: Skim's ice multiplier beats its own base impact
+  assert.strictEqual(R.matchup(R.SHOTS.glider, 'ice').dmg, 3);
+  assert.strictEqual(R.matchup(R.SHOTS.heavy, 'stone').dmg, 1.8);
+  assert.strictEqual(R.matchup(R.SHOTS.heavy, 'ice').dmg, 1);
+  assert.deepStrictEqual(R.matchup(R.SHOTS.classic, 'stone'), { dmg: 1, keep: 0.45 });
+  assert.ok(hit('glider', 'wood').speed > hit('classic', 'wood').speed * 1.5);
+  var tuckStone = hit('heavy', 'stone').dmg, pipStone = hit('classic', 'stone').dmg;
+  assert.ok(tuckStone > pipStone * 1.4); // Tuck breaks the stone block in one step; Pip needs two
+});
+
+test('rules: legacy envelopes use the original shot and state version', function () {
+  var level = C.getLevel(0);
+  var state = R.createState(level);
+  state.version = 3;
+  var initialHash = R.hash(state);
+  assert.ok(R.applyCommand(state, { id: 'a', type: 'launch', vx: 7, vy: 8 }).ok);
+  R.resolve(state);
+  var envelope = { version: 3, initialHash: initialHash, commands: state.log, hashes: [R.hash(state)] };
+  assert.ok(R.replay(level, envelope).ok);
+  envelope.commands[0].shot = 'glider';
+  assert.strictEqual(R.replay(level, envelope).reason, 'illegal-command-at-0');
+});
+
+test('session: practice restores the selected shot on undo and Learn keeps Pip', function () {
+  var session = new S.Session();
+  assert.ok(session.startRound('practice', 0).ok);
+  assert.ok(session.selectShot('glider'));
+  assert.ok(session.launch('a', 2, 2).ok);
+  assert.strictEqual(session.selectShot('heavy'), false);
+  session.skip();
+  assert.ok(session.selectShot('heavy'));
+  session.undo();
+  assert.strictEqual(session.shot, 'glider');
+  assert.strictEqual(session.state.shotsUsed, 0);
+  assert.ok(session.startRound('learn', 0).ok);
+  assert.strictEqual(session.selectShot('heavy'), false);
+  assert.strictEqual(session.shot, 'classic');
+});
+
 // ---- terminal states --------------------------------------------------------------
 test('rules: win when all targets cleared, with reason', function () {
   var lv = C.getLevel(0);
@@ -354,6 +430,127 @@ test('server: validateSubmission accepts honest replay, rejects cheats', functio
     board: 'daily', key: 'daily-19990101', score: score, envelope: env
   });
   assert.strictEqual(stale.ok, false);
+});
+
+test('rules: mid-air skill fires once and replays', function () {
+  ['classic', 'glider', 'heavy'].forEach(function (shot) {
+    var level = C.getLevel(4);
+    var st = R.createState(level);
+    var h0 = R.hash(st);
+    assert.ok(R.applyCommand(st, { id: 's', type: 'launch', vx: 9, vy: 8, shot: shot }).ok);
+    assert.ok(!R.canSkill(st) === false);
+    for (var i = 0; i < 12; i++) R.tick(st);
+    assert.ok(R.useSkill(st).ok);
+    assert.strictEqual(R.useSkill(st).ok, false); // one per shot
+    R.resolve(st);
+    var entry = st.log[0];
+    assert.ok(entry.skill > 0);
+    var rp = R.replay(level, { version: R.RULES_VERSION, commands: st.log.slice(), initialHash: h0 });
+    assert.ok(rp.ok);
+    assert.strictEqual(R.hash(rp.state), R.hash(st));
+    // a skill-less shot differs
+    var plain = R.createState(level);
+    R.applyCommand(plain, { id: 's', type: 'launch', vx: 9, vy: 8, shot: shot });
+    R.resolve(plain);
+    assert.notStrictEqual(R.hash(plain), R.hash(st));
+  });
+});
+
+test('rules: target marker bends the launch toward a block and is logged', function () {
+  var level = C.getLevel(4);
+  var st = R.createState(level);
+  var far = st.blocks.reduce(function (a, b) { return b.x > a.x ? b : a; });
+  var a = R.markAssist(st, 9, 3, 'classic', far.id);
+  assert.ok(a.vy !== 3 || a.vx !== 9);
+  assert.ok(R.applyCommand(st, { id: 'm', type: 'launch', vx: 9, vy: 3, mark: far.id }).ok);
+  assert.strictEqual(st.bird.vy, a.vy);
+  assert.strictEqual(st.log[0].mark, far.id);
+  assert.strictEqual(R.applyCommand(R.createState(level), { id: 'm', type: 'launch', vx: 9, vy: 3, mark: 999 }).reason, 'unknown-mark');
+});
+
+test('rules: character level adds impact power and legacy envelopes reject it', function () {
+  function dmg(lvl) {
+    var level = { seed: 1, index: 0, shots: 1, blocks: [{ x: 2.8, y: 2.2, w: 0.6, h: 0.6, mat: 'stone' }], targets: [{ x: 40, y: 5, r: 0.4 }] };
+    var st = R.createState(level);
+    R.applyCommand(st, { id: 'l', type: 'launch', vx: 2, vy: 0, lvl: lvl });
+    for (var i = 0; i < 120 && st.blocks[0].hp === 80; i++) R.tick(st);
+    return 80 - st.blocks[0].hp;
+  }
+  assert.ok(dmg(3) > dmg(0) * 1.17);
+  var level = C.getLevel(0), st = R.createState(level);
+  assert.strictEqual(R.applyCommand(st, { id: 'l', type: 'launch', vx: 9, vy: 9, lvl: 7 }).ok, false);
+  var rp = R.replay(level, { version: 3, commands: [{ id: 'a', type: 'launch', vx: 9, vy: 9, lvl: 1 }] });
+  assert.strictEqual(rp.ok, false);
+});
+
+test('rules: toppling three blocks earns a shake that rattles the build loose', function () {
+  var level = { seed: 1, index: 0, shots: 3, blocks: [], targets: [{ x: 40, y: 5, r: 0.4 }] };
+  for (var i = 0; i < 4; i++) level.blocks.push({ x: 7, y: 0.3 + i * 0.6, w: 0.8, h: 0.6, mat: 'ice' });
+  level.blocks.push({ x: 20, y: 1.5, w: 1, h: 1, mat: 'stone' }, { x: 20, y: 0.5, w: 1, h: 1, mat: 'stone' });
+  var st = R.createState(level);
+  assert.strictEqual(R.applyCommand(R.createState(level), { id: 'x', type: 'shake' }).reason, 'no-charge');
+  R.applyCommand(st, { id: 'a', type: 'launch', vx: 10, vy: -0.5, shot: 'heavy' });
+  var ev = R.resolve(st);
+  assert.strictEqual(st.charge, 1);
+  assert.ok(ev.some(function (e) { return e.type === 'charge'; }));
+  var before = st.blocks.filter(function (b) { return b.alive; }).length;
+  assert.ok(R.applyCommand(st, { id: 'b', type: 'shake' }).ok);
+  R.resolve(st);
+  assert.strictEqual(st.charge, 0);
+  var snap = R.deserialize(level, R.serialize(st));
+  assert.strictEqual(R.hash(snap), R.hash(st));
+  var rp = R.replay(level, { version: R.RULES_VERSION, commands: st.log.slice(), initialHash: R.hash(R.createState(level)) });
+  assert.ok(rp.ok && R.hash(rp.state) === R.hash(st));
+  assert.ok(before >= st.blocks.filter(function (b) { return b.alive; }).length);
+});
+
+test('rules and content: mastery stages end on a boss structure; the weekly set chains three', function () {
+  var boss = C.getLevel(8);
+  assert.ok(boss.mastery && boss.next && boss.next.length === 1);
+  assert.deepStrictEqual(C.validateAll(), []);
+  var st = R.createState(boss);
+  var first = st.shots;
+  st.targets.forEach(function (t) { t.alive = false; st.destroyedTargets++; });
+  st.phase = 'flight';
+  var ev = R.step(st);
+  assert.ok(ev.some(function (e) { return e.type === 'stage'; }));
+  assert.strictEqual(st.stage, 1);
+  assert.strictEqual(st.phase, 'aim');
+  assert.strictEqual(st.shots, first + boss.next[0].shots);
+  assert.ok(st.targets.every(function (t) { return t.alive; }));
+  var back = R.deserialize(boss, R.serialize(st));
+  assert.strictEqual(R.hash(back), R.hash(st));
+  var w1 = C.makeWeekly(new Date(Date.UTC(2026, 11, 7))), w2 = C.makeWeekly(new Date(Date.UTC(2026, 11, 9))), w3 = C.makeWeekly(new Date(Date.UTC(2026, 11, 14)));
+  assert.strictEqual(w1.id, w2.id);
+  assert.notStrictEqual(w1.id, w3.id);
+  assert.strictEqual(w1.next.length, 2);
+  assert.deepStrictEqual(C.validateLevel(w1), []);
+});
+
+test('session: shot levels, mark, skill, shake and weekly progression', function () {
+  var S = require('../session.js');
+  var s = new S.Session();
+  s.progress.counters.gliderClears = 9;
+  assert.strictEqual(s.shotLevel('glider'), 2);
+  assert.strictEqual(s.shotLevel('heavy'), 0);
+  s.startRound('journey', 4);
+  var blk = s.state.blocks[0].id;
+  assert.ok(s.setMark(blk) && s.mark === blk);
+  assert.ok(s.setMark(blk) && s.mark === null); // tapping the mark clears it
+  s.selectShot('glider');
+  s.setMark(blk);
+  assert.ok(s.launch('a', 9, 6).ok);
+  assert.strictEqual(s.state.log[0].lvl, 2);
+  assert.strictEqual(s.state.log[0].mark, blk);
+  assert.strictEqual(s.mark, null);
+  assert.ok(s.skill().ok);
+  s.skip();
+  s.startRound('weekly', new Date(Date.UTC(2026, 11, 7)));
+  assert.strictEqual(s.level.id, 'weekly-' + C.weeklyKey(new Date(Date.UTC(2026, 11, 7))));
+  assert.strictEqual(s.shake().ok, false);
+  s.startRound('learn', 0);
+  assert.strictEqual(s.skill().ok, false);
+  assert.strictEqual(s.setMark(0), false);
 });
 
 console.log('\n' + passed + ' tests passed' + (process.exitCode ? ' (with failures)' : ''));

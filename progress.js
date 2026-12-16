@@ -25,7 +25,7 @@
 })(typeof self !== 'undefined' ? self : globalThis, function (R) {
 
   var SAVE_VERSION = 1;
-  var COUNTERS = ['launches', 'clears', 'streak'];
+  var COUNTERS = ['launches', 'clears', 'streak', 'classicClears', 'gliderClears', 'heavyClears'];
   var DEFAULT_OPTIONS = { leftHanded: false, timingAssist: false };
   var OPTION_KEYS = ['leftHanded', 'timingAssist'];
   /** The browser build's settings-KV keys (platform.js SYNCED_SETTINGS), removed once the options are adopted. */
@@ -41,7 +41,7 @@
   }
 
   function emptyProgress() {
-    var p = { v: SAVE_VERSION, stars: {}, bestScores: {}, achievements: {}, counters: { launches: 0, clears: 0, streak: 0 }, dailyExcluded: [] };
+    var p = { v: SAVE_VERSION, stars: {}, bestScores: {}, achievements: {}, counters: { launches: 0, clears: 0, streak: 0, classicClears: 0, gliderClears: 0, heavyClears: 0 }, dailyExcluded: [] };
     p.sum = checksum(p);
     return p;
   }

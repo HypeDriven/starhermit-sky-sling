@@ -75,6 +75,7 @@
     this.mode = null;               // learn | journey | daily | practice | challenge
     this.level = null;
     this.state = null;              // rules state (owned exclusively here)
+    this.shot = 'classic';
     this.snapshots = [];            // undo stack (practice)
     this.envelope = null;           // replay envelope for the round
     this.settings = Object.assign({}, DEFAULT_SETTINGS, loadJSON(SETTINGS_KEY, {}));
@@ -87,7 +88,7 @@
     var d = loadJSON(PROGRESS_KEY, null);
     if (!d || d.v !== SAVE_VERSION || checksum(d) !== d.sum) {
       return { v: SAVE_VERSION, stars: {}, bestScores: {}, achievements: {},
-               counters: { launches: 0, clears: 0, streak: 0 }, dailyExcluded: [] };
+               counters: { launches: 0, clears: 0, streak: 0, classicClears: 0, gliderClears: 0, heavyClears: 0 }, dailyExcluded: [] };
     }
     return d;
   };
@@ -107,7 +108,7 @@
     var merged = {
       v: SAVE_VERSION, sum: 0,
       stars: {}, bestScores: {}, achievements: {},
-      counters: { launches: 0, clears: 0, streak: 0 },
+      counters: { launches: 0, clears: 0, streak: 0, classicClears: 0, gliderClears: 0, heavyClears: 0 },
       dailyExcluded: []
     };
     function maxInto(dst, src) {
@@ -122,7 +123,7 @@
     maxInto(merged.bestScores, local.bestScores);
     var ach = [remote.achievements, local.achievements];
     for (var i = 0; i < ach.length; i++) for (k in ach[i]) merged.achievements[k] = true;
-    var cnt = ['launches', 'clears', 'streak'];
+    var cnt = ['launches', 'clears', 'streak', 'classicClears', 'gliderClears', 'heavyClears'];
     for (i = 0; i < cnt.length; i++) {
       merged.counters[cnt[i]] = Math.max(
         (remote.counters && remote.counters[cnt[i]]) || 0,
@@ -163,6 +164,7 @@
   Session.prototype.startRound = function (mode, ref) {
     this.mode = mode;
     if (mode === 'daily') this.level = C.makeDaily(ref instanceof Date ? ref : undefined);
+    else if (mode === 'weekly') this.level = C.makeWeekly(ref instanceof Date ? ref : undefined);
     else if (mode === 'learn') {
       var lesson = C.LESSONS[ref || 0];
       this.level = C.getLevel(lesson.levelIndex);
@@ -178,6 +180,8 @@
     if (!this.level) return { ok: false, reason: 'no-such-level' };
 
     this.state = R.createState(this.level);
+    this.shot = 'classic';
+    this.mark = null;
     this.snapshots = [];
     this.ranked = (mode === 'daily');
     this.envelope = {
@@ -195,19 +199,66 @@
     return this.state ? R.legalActions(this.state) : { canLaunch: false, reason: 'no-round' };
   };
 
+  Session.prototype.selectShot = function (shot) {
+    if (this.mode === 'learn' || this.screen !== 'active' || !this.legal().canLaunch ||
+        typeof shot !== 'string' || !R.shotProfile(shot)) return false;
+    this.shot = shot;
+    return true;
+  };
+
+  // Character level: every four cleared Journey / Daily / Weekly / Challenge stages with a shot raise its power (0..3).
+  Session.prototype.shotLevel = function (shot) {
+    var n = (this.progress.counters && this.progress.counters[(shot || 'classic') + 'Clears']) || 0;
+    return Math.min(3, Math.floor(n / 4));
+  };
+
+  // Target marker: the next launch bends toward this block (null clears it).
+  Session.prototype.setMark = function (blockId) {
+    if (this.screen !== 'active' || !this.state || !this.legal().canLaunch || this.mode === 'learn') return false;
+    var b = blockId === null ? null : this.state.blocks[blockId];
+    if (blockId !== null && !(b && b.alive)) return false;
+    this.mark = (blockId === this.mark) ? null : blockId;
+    return true;
+  };
+
+  // Mid-air skill: one tap per shot, stamped on the launch so replays repeat it.
+  Session.prototype.skill = function () {
+    if (this.screen !== 'resolving' || this.mode === 'learn') return { ok: false, reason: 'no-skill' };
+    return R.useSkill(this.state);
+  };
+
+  // Shake: spend the earned charge to rattle every block loose.
+  Session.prototype.shake = function () {
+    if (this.screen !== 'active' || this.mode === 'learn') return { ok: false, reason: 'no-charge' };
+    var snapshot = this.mode === 'practice' ? R.serialize(this.state) : null;
+    var res = R.applyCommand(this.state, { id: 'shake-' + this.state.log.length, type: 'shake' });
+    if (!res.ok) { this._emit({ type: 'invalid', reason: res.reason }); return res; }
+    if (snapshot) this.snapshots.push(snapshot);
+    this.mark = null;
+    this.setScreen('resolving', 'shake');
+    this._emit({ type: 'shake' });
+    return res;
+  };
+
   // Launch with action identifier (double-commit protection).
   Session.prototype.launch = function (cmdId, vx, vy) {
     if (!this.state) return { ok: false, reason: 'no-round' };
     if (this.screen !== 'active') return { ok: false, reason: 'not-active' };
-    if (this.mode === 'practice') {
-      this.snapshots.push(R.serialize(this.state));
-      if (this.snapshots.length > 32) this.snapshots.shift();
-    }
-    var res = R.applyCommand(this.state, { id: cmdId, type: 'launch', vx: vx, vy: vy });
+    var snapshot = this.mode === 'practice' ? R.serialize(this.state) : null;
+    var cmd = { id: cmdId, type: 'launch', vx: vx, vy: vy, shot: this.shot };
+    var lvl = this.mode === 'learn' ? 0 : this.shotLevel(this.shot);
+    if (lvl) cmd.lvl = lvl;
+    if (this.mark !== null) cmd.mark = this.mark;
+    var res = R.applyCommand(this.state, cmd);
     if (!res.ok) {
       this._emit({ type: 'invalid', reason: res.reason });
       return res;
     }
+    if (snapshot) {
+      this.snapshots.push(snapshot);
+      if (this.snapshots.length > 32) this.snapshots.shift();
+    }
+    this.mark = null;
     this.progress.counters.launches++;
     this.setScreen('resolving', 'launch');
     this._emit({ type: 'launch', vx: vx, vy: vy });
@@ -241,6 +292,9 @@
     if (this.mode !== 'practice' || this.snapshots.length === 0) {
       return { ok: false, reason: 'undo-not-available' };
     }
+    var last = this.state.log[this.state.log.length - 1];
+    this.shot = (last && last.shot) || 'classic';
+    this.mark = null;
     this.state = R.deserialize(this.level, this.snapshots.pop());
     this.envelope.commands.pop();
     this.envelope.hashes.pop();
@@ -283,6 +337,16 @@
     } else if (!this.state.won) {
       this.progress.counters.streak = 0;
     }
+    if (this.state.won && /^(journey|daily|weekly|challenge)$/.test(this.mode)) {
+      var launches = this.state.log.filter(function (c) { return c.type === 'launch'; });
+      var lastShot = (launches.length && launches[launches.length - 1].shot) || 'classic';
+      var ck = lastShot + 'Clears';
+      this.progress.counters[ck] = (this.progress.counters[ck] || 0) + 1;
+    }
+    if (this.state.won && this.mode === 'weekly') {
+      var wk = 'w' + this.level.weeklyKey;
+      this.progress.bestScores[wk] = Math.max(this.progress.bestScores[wk] || 0, score.total);
+    }
     this._checkAchievements(result);
     this._saveProgress();
     this.setScreen('results', this.state.reason);
@@ -290,9 +354,14 @@
   };
 
   Session.prototype._starTarget = function (n) {
-    var full = R.computeScore({ destroyedTargets: this.level.targets.length,
-      blocks: this.level.blocks.map(function (b) { return { alive: false, mat: b.mat }; }),
-      won: true, shots: this.level.shots, shotsUsed: this.level.par }).total;
+    var parts = [this.level].concat(this.level.next || []);
+    var tn = 0, bl = [];
+    parts.forEach(function (p) { tn += p.targets.length; bl = bl.concat(p.blocks); });
+    var shotsTotal = this.level.shots, parTotal = this.level.par;
+    (this.level.next || []).forEach(function (n) { shotsTotal += n.shots; parTotal += Math.max(1, n.shots - 2); });
+    var full = R.computeScore({ destroyedTargets: tn,
+      blocks: bl.map(function (b) { return { alive: false, mat: b.mat }; }),
+      won: true, shots: shotsTotal, shotsUsed: parTotal }).total;
     return Math.round(full * (n === 3 ? 0.85 : 0.6));
   };
 

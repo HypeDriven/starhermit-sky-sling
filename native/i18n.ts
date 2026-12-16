@@ -105,14 +105,14 @@ export function S(key: keyof typeof ACCOUNT, vars?: Vars): string { return strin
 /** Player-facing names for mode ids (boot.js MODE_NAMES). */
 export function modeLabel(m: string | null): string {
   if (!m) return "";
-  return T(({ learn: N("Learn"), journey: N("Journey"), daily: N("Daily"), practice: N("Practice"), challenge: N("Challenge") } as Record<string, string>)[m] ?? m);
+  return T(({ learn: N("Learn"), journey: N("Journey"), daily: N("Daily"), weekly: N("Weekly"), practice: N("Practice"), challenge: N("Challenge") } as Record<string, string>)[m] ?? m);
 }
 /** boot.js REASONS: rules and session rejection reasons. */
 const REASONS: Record<string, string> = {
   "round-over": N("The round is over."), resolving: N("Wait for the shot to settle."),
   "no-shots-left": N("No shots left."), "velocity-not-a-number": N("Invalid aim."),
   "velocity-out-of-range": N("That shot is too strong."), "must-launch-rightward": N("Aim to the right."),
-  "malformed-command": N("Invalid command."), "unknown-command": N("Invalid command."),
+  "malformed-command": N("Invalid command."), "unknown-command": N("Invalid command."), "unknown-shot": N("Invalid command."),
   "not-active": N("The round is not active."), "no-round": N("No round in progress."),
   "no-such-level": N("That stage does not exist."),
 };

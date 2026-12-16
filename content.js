@@ -12,7 +12,7 @@
   root.SkySling.content = api;
 })(typeof self !== 'undefined' ? self : globalThis, function (R) {
 
-  var CONTENT_VERSION = 3;
+  var CONTENT_VERSION = 4;
   var LEVEL_SALT = 0x5eed50;   // content decoration stream salt
   var LEVEL_COUNT = 45;
 
@@ -54,6 +54,19 @@
 
     var shots = clampI(2 + Math.ceil(targets.length * 0.9) + (tier > 2 ? 0 : 1), 3, 6);
 
+    var mastery = (index + 1) % 9 === 0;
+    // a mastery stage ends on a boss: a larger second structure with fresh shots
+    var next = null;
+    if (mastery) {
+      var bossBlocks = [], bossTargets = [], bx = baseX;
+      for (var bs = 0; bs < 3; bs++) {
+        var bp = pickPattern(index + 9, bs, rnd, Math.min(4, tier + 1));
+        buildPattern(bp, bx, bossBlocks, bossTargets, rnd);
+        bx += bp.width + 2 + rnd() * 1.2;
+      }
+      next = [{ blocks: bossBlocks, targets: bossTargets, shots: clampI(bossTargets.length + 2, 3, 6) }];
+    }
+
     return {
       id: 'journey-' + (index + 1),
       version: CONTENT_VERSION,
@@ -65,7 +78,8 @@
       targets: targets,
       theme: THEMES[index % THEMES.length].id,
       tutorial: tutorial,
-      mastery: (index + 1) % 9 === 0   // every 9th stage is a mastery stage
+      mastery: mastery,   // every 9th stage is a mastery stage
+      next: next
     };
   }
 
@@ -163,6 +177,34 @@
     };
   }
 
+  // ---- weekly set ---------------------------------------------------------------
+  // One shared three-structure round per UTC week (weeks count from the Unix epoch's Thursday).
+  function weeklyKey(date) {
+    var d = date || new Date();
+    return Math.floor(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) / 86400000 / 7);
+  }
+  function makeWeekly(date) {
+    var key = weeklyKey(date);
+    var rnd = R.mulberry32((key * 2246822519 + 7) >>> 0);
+    var picks = [12 + Math.floor(rnd() * 8), 22 + Math.floor(rnd() * 8), 32 + Math.floor(rnd() * 12)];
+    var lv = picks.map(makeLevel);
+    return {
+      id: 'weekly-' + key,
+      version: CONTENT_VERSION,
+      index: picks[0],
+      seed: (key ^ LEVEL_SALT) >>> 0,
+      shots: lv[0].shots,
+      par: lv[0].par,
+      blocks: lv[0].blocks,
+      targets: lv[0].targets,
+      next: [1, 2].map(function (i) { return { blocks: lv[i].blocks, targets: lv[i].targets, shots: Math.max(1, lv[i].shots - 1) }; }),
+      theme: THEMES[key % THEMES.length].id,
+      tutorial: null,
+      mastery: false,
+      weeklyKey: key
+    };
+  }
+
   // ---- tutorials (Learn mode) -------------------------------------------------
   var LESSONS = [
     { id: 'lesson-1', levelIndex: 0, title: 'The Sling', text: 'Drag back from the pouch and release.' },
@@ -192,6 +234,9 @@
     (level.targets || []).forEach(function (t, i) {
       if (t.x - R.SLING_X > maxRange + 2) errors.push('target ' + i + ' unreachable');
     });
+    (level.next || []).forEach(function (n, i) {
+      validateLevel({ id: 'x', version: 1, shots: n.shots, blocks: n.blocks, targets: n.targets }).forEach(function (e) { errors.push('stage ' + (i + 2) + ' ' + e); });
+    });
     return errors;
   }
 
@@ -206,6 +251,7 @@
 
   return {
     CONTENT_VERSION: CONTENT_VERSION,
+    makeWeekly: makeWeekly, weeklyKey: weeklyKey,
     LEVEL_COUNT: LEVEL_COUNT,
     THEMES: THEMES,
     LESSONS: LESSONS,

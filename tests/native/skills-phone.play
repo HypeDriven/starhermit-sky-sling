@@ -1,0 +1,25 @@
+# A mid-air skill by tap (Skim reels the tower in).
+# viewport 390x844@2
+until 600 Daily Challenge
+frames 20
+touch =Journey
+until 120 Journey stages
+frames 10
+touch =Back
+until 120 Select a mode
+frames 10
+touch =Practice
+until 120 Practice stages
+frames 10
+touch =Stage 1
+until 180 =Skim
+frames 20
+touch =Skim
+until 120 Skim: longer flight, lighter hit.
+swipe 50% 50% 46% 50% 20
+until 120 Shots used 1
+frames 20
+swipe 60% 30% 60% 30% 2
+until 120 Skim reels the tower in!
+save skill-fired
+frames 375

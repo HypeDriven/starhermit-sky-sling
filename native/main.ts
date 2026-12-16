@@ -23,7 +23,7 @@ import { afterRender, levelSettings, clipboard, frame, onFixedUpdate, onPreferen
 import { isDown, onAction, onPointerButton, onPointerMove, onTouch, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
-import { Content, Rules, SessionMod, type Result, type SessionEvent } from "./classic.ts";
+import { Content, Rules, SessionMod, type Result, type SessionEvent, type Shot } from "./classic.ts";
 import * as audio from "./audio.ts";
 import { N, S, T, reasonText, type Vars } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -91,14 +91,16 @@ let lastLaunchCmd: string | null = null;
 export const kbAim = { active: false, vx: 9, vy: 7 };
 let held: Record<string, number> = {};
 export function startRound(mode: string, ref?: number): void {
-  const res = session.startRound(mode, mode === "daily" ? platform.today() : ref);
+  const res = session.startRound(mode, mode === "daily" || mode === "weekly" ? platform.today() : ref);
   if (!res.ok) { toast(() => reasonText(res.reason)); return; }
   lastLaunchCmd = null;
   kbAim.active = false;
+  render.setMark(null);
   held = {};
   app.achievement = null;
   app.results = null;
   drag = null;
+  render.setNextShot(session.shot);
   render.buildLevel(session.level!, session.state);
   render.hideAim();
   show(null);
@@ -122,8 +124,42 @@ function toTitle(): void {
 
 // ------------------------------------------------------------------ actions (boot.js actions)
 export const actions = {
+  selectShot(shot: Shot): void {
+    if (drag || app.overlay || !session.selectShot(shot)) return;
+    audio.play("ui");
+    render.setNextShot(shot);
+    render.sync(session.state!);
+    if (kbAim.active) render.showAim(-kbAim.vx / Rules.LAUNCH_POWER, -kbAim.vy / Rules.LAUNCH_POWER);
+    const description = {
+      classic: N("Pip: balanced flight."),
+      glider: N("Skim: longer flight, lighter hit."),
+      heavy: N("Tuck: shorter flight, harder hit."),
+    }[shot];
+    setHint(description);
+    announce(T(description));
+  },
   play(): void { audio.play("ui"); startRound("journey", journeyNext()); },
   daily(): void { audio.play("ui"); startRound("daily"); },
+  weekly(): void { audio.play("ui"); startRound("weekly"); },
+  /** Mid-air: one skill per shot (Pip bursts, Skim reels the tower in, Tuck drops). */
+  skill(): void {
+    if (app.overlay || session.screen !== "resolving") return;
+    const shot = session.state?.bird.shot ?? "classic";
+    if (!session.skill().ok) return;
+    sfx("launch");
+    const line = { classic: N("Pip bursts ahead!"), glider: N("Skim reels the tower in!"), heavy: N("Tuck drops down!") }[shot];
+    setHint(line); announce(T(line));
+    try { vibrate(10); } catch { /* none */ }
+  },
+  /** Spend the earned charge: every block rattles loose. */
+  shake(): void {
+    if (app.overlay || session.screen !== "active" || !session.state || session.state.charge < 1) return;
+    if (!session.shake().ok) { sfx("invalid"); return; }
+    sfx("impact");
+    render.setMark(null);
+    announce(T("Shake the build"));
+    try { vibrate(25); } catch { /* none */ }
+  },
   journey(): void { audio.play("ui"); openGrid("journey"); },
   learn(): void { audio.play("ui"); startRound("learn", 0); },
   practice(): void { audio.play("ui"); openGrid("practice"); },
@@ -144,7 +180,7 @@ export const actions = {
       toTitle(); return;
     }
     if (idx >= Content.LEVEL_COUNT) { toTitle(); return; }
-    startRound(session.mode === "daily" ? "journey" : session.mode!, idx);
+    startRound(session.mode === "daily" || session.mode === "weekly" ? "journey" : session.mode!, idx);
   },
   quitTitle(): void { audio.play("ui"); render.hideAim(); toTitle(); },
   backTitle(): void { audio.play("ui"); toTitle(); },
@@ -161,6 +197,7 @@ export const actions = {
     const r = session.undo();
     if (!r.ok) { announce(T("Undo not available here.")); sfx("invalid"); return; }
     lastLaunchCmd = null; // the restored state can re-issue the same launch identifier
+    render.setNextShot(session.shot);
     render.sync(session.state!);
     announce(T("Shot undone."));
   },
@@ -189,6 +226,7 @@ function doLaunch(vx: number, vy: number): void {
   if (res.ok) {
     lastLaunchCmd = id;
     render.hideAim(); // hand the bird back to the simulation
+    render.setMark(null);
     sfx("launch");
     announce(T("Launched."));
     try { vibrate(15); } catch { /* none */ }
@@ -224,6 +262,8 @@ onAction((e) => {
   if (app.overlay) return;
   // fast-forward is only meaningful while a shot is resolving
   if (a === "skip") { actions.skip(); return; }
+  if (a === "launch" && session.screen === "resolving") { actions.skill(); return; }
+  if (a === "shake") { actions.shake(); return; }
   if (session.screen !== "active") return;
   if (a === "restart") { actions.restart(); return; }
   if (a === "undo") { actions.undo(); return; }
@@ -258,9 +298,20 @@ function toPull(d: { sx: number; sy: number; cx: number; cy: number }): { dx: nu
   const mpp = 14 / Math.max(1, view.height);
   return { dx: (d.cx - d.sx) * mpp, dy: -(d.cy - d.sy) * mpp };
 }
+/** A tap on a block marks it (the next shot bends toward it); a tap on the mark clears it. */
+function tapMark(x: number, y: number): void {
+  const id = render.pickBlock(x, y);
+  if (id === null || !session.setMark(id)) return;
+  sfx("drag");
+  render.setMark(session.mark);
+  const line = session.mark === null ? N("Mark cleared.") : N("Block marked: the next shot bends toward it.");
+  setHint(line); announce(T(line));
+  if (kbAim.active) render.showAim(-kbAim.vx / Rules.LAUNCH_POWER, -kbAim.vy / Rules.LAUNCH_POWER);
+}
 function pointerInput(): void {
   for (const ev of events.splice(0)) {
     if (ev.kind === "down") {
+      if (!drag && !app.overlay && session.screen === "resolving" && inView(ev.x, ev.y) && !onHud(ev.x, ev.y)) { actions.skill(); continue; }
       if (drag || app.overlay || session.screen !== "active" || !session.legal().canLaunch || !inView(ev.x, ev.y) || onHud(ev.x, ev.y)) continue;
       ui.setFocus(null);
       drag = { id: ev.id, sx: ev.x, sy: ev.y, cx: ev.x, cy: ev.y };
@@ -272,10 +323,12 @@ function pointerInput(): void {
     drag.cx = ev.x; drag.cy = ev.y;
     const p = toPull(drag);
     if (ev.kind === "move") { render.showAim(p.dx, p.dy); continue; }
+    const drag0 = drag;
     drag = null;
     render.hideAim();
     const pull = Math.sqrt(p.dx * p.dx + p.dy * p.dy);
-    if (ev.kind === "cancel" || pull < 0.3 || session.screen !== "active") continue; // a tap, not a launch
+    if (ev.kind === "cancel" || session.screen !== "active") continue;
+    if (pull < 0.3) { tapMark(drag0.sx, drag0.sy); continue; } // a tap, not a launch: it marks the block under it
     // velocity: opposite the drag on both axes (pull back and down to send the shot forward and up)
     const scale = Math.min(pull, Rules.MAX_PULL) / pull;
     doLaunch(-p.dx * scale * Rules.LAUNCH_POWER, -p.dy * scale * Rules.LAUNCH_POWER);
@@ -296,6 +349,12 @@ session.on((evt: SessionEvent) => {
       announce(T("Target down!"));
       const t = st.targets.find((x) => x.id === s.id);
       if (t) render.spawnImpact(t.x, t.y, true, null, "pop");
+    } else if (s.type === "skill") { render.spawnImpact(st.bird.x, st.bird.y, true, null, "pop"); }
+    else if (s.type === "charge") { sfx("target"); setHint(N("Shake ready!")); announce(T("Shake ready!")); }
+    else if (s.type === "stage") {
+      const lv = session.level!, n = lv.next?.[s.stage - 1];
+      if (n) render.buildLevel({ ...lv, blocks: n.blocks, targets: n.targets }, st);
+      sfx("win"); setHint(N("Boss structure! Fresh shots.")); announce(T("Boss structure! Fresh shots."));
     } else if (s.type === "win") sfx("win");
     else if (s.type === "lose") sfx("lose");
   } else if (evt.type === "results") onResults(evt.result);

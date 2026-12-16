@@ -13,7 +13,8 @@
   root.SkySling.rules = api;
 })(typeof self !== 'undefined' ? self : globalThis, function () {
 
-  var RULES_VERSION = 3;
+  var RULES_VERSION = 4;
+  var CLASSIC_REPLAY_VERSION = 3;
 
   // ---- world constants (meters, fixed-point friendly) ---------------------
   var GRAVITY = 9.8;
@@ -36,6 +37,24 @@
   };
   var TARGET_SCORE = 1000;
   var SHOT_BONUS = 500;
+  var SHOTS = {
+    classic: { gravity: 1, radius: BIRD_R, impact: 1 },
+    // Material matchups: dmg = per-material damage multiplier, keep = share of
+    // speed kept after a hit (default 0.45). Pip has none, so Pip replays are unchanged.
+    glider: { gravity: 0.72, radius: 0.29, impact: 0.78, dmg: { ice: 3 }, keep: { wood: 0.8 } },
+    heavy: { gravity: 1.24, radius: 0.42, impact: 1.26, dmg: { stone: 1.8 } }
+  };
+  var HIT_KEEP = 0.45;
+
+  function matchup(profile, mat) {
+    var m = profile.dmg && profile.dmg[mat];
+    var k = profile.keep && profile.keep[mat];
+    return { dmg: m === undefined ? 1 : m, keep: k === undefined ? HIT_KEEP : k };
+  }
+
+  function shotProfile(id) {
+    return Object.prototype.hasOwnProperty.call(SHOTS, id) ? SHOTS[id] : null;
+  }
 
   // ---- seeded random stream (mulberry32) -----------------------------------
   function mulberry32(seed) {
@@ -82,6 +101,9 @@
       over: false, won: false, reason: '',
       invalidActions: 0,
       bird: { x: SLING_X, y: SLING_Y, vx: 0, vy: 0, active: false },
+      stage: 0, carry: 0, charge: 0,
+      next: level.next || null,    // later structures of a boss / weekly round (content, not serialized)
+      fx: { age: 0, skillAt: null, skilled: false, startBlocks: 0 }, // per-flight bookkeeping (not serialized)
       blocks: blocks,
       targets: targets,
       destroyedBlocks: 0, destroyedTargets: 0,
@@ -116,28 +138,152 @@
     return { ok: true, vx: qx, vy: qy };
   }
 
+  // ---- target marker -----------------------------------------------------------
+  // A marked block bends the launch halfway toward the angle that would land the
+  // same speed on its centre (the lower arc); when no angle reaches it the shot is unchanged.
+  function markAssist(state, vx, vy, shot, markId) {
+    var b = state.blocks[markId];
+    var profile = shotProfile(shot) || SHOTS.classic;
+    var g = GRAVITY * profile.gravity;
+    var sp = Math.sqrt(vx * vx + vy * vy);
+    var dx = b.x - SLING_X, dy = b.y - SLING_Y;
+    if (!(dx > 0.5) || sp <= 0) return { vx: vx, vy: vy };
+    var disc = sp * sp * sp * sp - g * (g * dx * dx + 2 * dy * sp * sp);
+    if (disc < 0) return { vx: vx, vy: vy };
+    var want = Math.atan((sp * sp - Math.sqrt(disc)) / (g * dx));
+    var have = Math.atan2(vy, vx);
+    var ang = have + (want - have) * 0.5;
+    var nx = q(sp * Math.cos(ang)), ny = q(sp * Math.sin(ang));
+    if (nx < 0.5) return { vx: vx, vy: vy };
+    return { vx: nx, vy: ny };
+  }
+
+  // ---- mid-air skill -----------------------------------------------------------
+  // One tap per shot: Pip bursts forward, Skim reels nearby blocks toward itself
+  // (a pull-apart), Tuck drops straight down. The tap is stamped on the launch
+  // entry of the log (fx age in 1/120 s steps) so replays fire it at the same step.
+  var SKILL_REEL_RANGE = 4, SKILL_REEL_PULL = 0.6;
+  function canSkill(state) {
+    return state.phase === 'flight' && state.bird.active && !state.over && state.fx.skillAt === null && !state.fx.skilled;
+  }
+  function useSkill(state) {
+    if (!canSkill(state)) return { ok: false, reason: 'no-skill' };
+    state.fx.skillAt = state.fx.age;
+    var entry = state.log[state.log.length - 1];
+    if (entry) entry.skill = state.fx.age;
+    return { ok: true };
+  }
+  function fireSkill(state, events) {
+    var bird = state.bird, i, b;
+    state.fx.skilled = true;
+    var kind = bird.shot || 'classic';
+    if (kind === 'classic') { bird.vx *= 1.35; bird.vy *= 1.35; }
+    else if (kind === 'heavy') { bird.vx *= 0.3; bird.vy = -14; }
+    else {
+      bird.vx *= 1.1;
+      for (i = 0; i < state.blocks.length; i++) {
+        b = state.blocks[i];
+        if (!b.alive) continue;
+        var d = bird.x - b.x;
+        if (Math.abs(d) <= SKILL_REEL_RANGE && Math.abs(bird.y - b.y) <= SKILL_REEL_RANGE) {
+          b.x += clamp(d, -SKILL_REEL_PULL, SKILL_REEL_PULL);
+          b.falling = true;
+        }
+      }
+    }
+    events.push({ type: 'skill', shot: kind });
+  }
+
+  // ---- shake: the earned charge rattles every block loose ------------------------
+  function shake(state, cmd) {
+    var reason = state.over ? 'round-over' : state.phase !== 'aim' ? 'resolving' : state.charge < 1 ? 'no-charge' : '';
+    if (reason) { state.invalidActions++; return { ok: false, reason: reason }; }
+    state.charge = 0;
+    state.fx.startBlocks = 1e9; // the shake's own breakages do not earn the next charge
+    state.phase = 'flight';
+    state.bird.active = false;
+    for (var i = 0; i < state.blocks.length; i++) {
+      var b = state.blocks[i];
+      if (!b.alive) continue;
+      b.hp -= MAT[b.mat].hp * 0.4;
+      if (b.hp <= 0) { b.alive = false; state.destroyedBlocks++; continue; }
+      if (b.y - b.h / 2 > 0.01) b.falling = true;
+    }
+    state.log.push({ id: cmd.id != null ? String(cmd.id) : ('c' + state.log.length), type: 'shake' });
+    return { ok: true };
+  }
+
+  // ---- later stages (boss structures, the weekly set) ------------------------------
+  function buildStage(state, n) {
+    state.blocks = n.blocks.map(function (b, i) {
+      return { id: i, x: b.x, y: b.y, w: b.w, h: b.h, mat: b.mat, hp: MAT[b.mat].hp, alive: true, vy: 0, falling: false };
+    });
+    state.targets = n.targets.map(function (t, i) { return { id: i, x: t.x, y: t.y, r: t.r || 0.4, alive: true }; });
+    state.shots += n.shots;
+    state.stage++;
+  }
+  function deadBlockScore(state) {
+    var n = 0;
+    for (var i = 0; i < state.blocks.length; i++) if (!state.blocks[i].alive) n += MAT[state.blocks[i].mat].score;
+    return n;
+  }
+
   // ---- commands ----------------------------------------------------------------
-  // cmd: { id, type:'launch', vx, vy }
+  // cmd: { id, type:'launch', vx, vy, shot? }. Older commands launch Classic.
   function applyCommand(state, cmd) {
     if (!cmd || typeof cmd !== 'object') {
       state.invalidActions++;
       return { ok: false, reason: 'malformed-command' };
     }
+    if (cmd.type === 'shake') return shake(state, cmd);
     if (cmd.type !== 'launch') {
       state.invalidActions++;
       return { ok: false, reason: 'unknown-command' };
+    }
+    if (cmd.skill !== undefined && !(typeof cmd.skill === 'number' && cmd.skill >= 0 && cmd.skill <= 7200 && cmd.skill === Math.floor(cmd.skill))) {
+      state.invalidActions++;
+      return { ok: false, reason: 'unknown-skill' };
+    }
+    var shot = cmd.shot === undefined ? 'classic' : cmd.shot;
+    if (typeof shot !== 'string' || !shotProfile(shot)) {
+      state.invalidActions++;
+      return { ok: false, reason: 'unknown-shot' };
     }
     var v = validateLaunch(state, cmd.vx, cmd.vy);
     if (!v.ok) {
       state.invalidActions++;
       return { ok: false, reason: v.reason };
     }
+    var lvl = cmd.lvl === undefined ? 0 : cmd.lvl;
+    if (lvl !== 0 && !(lvl === 1 || lvl === 2 || lvl === 3)) {
+      state.invalidActions++;
+      return { ok: false, reason: 'unknown-shot' };
+    }
+    var mark = cmd.mark === undefined ? null : cmd.mark;
+    if (mark !== null && !(typeof mark === 'number' && state.blocks[mark] && state.blocks[mark].alive)) {
+      state.invalidActions++;
+      return { ok: false, reason: 'unknown-mark' };
+    }
+    var lv = v.vx, lw = v.vy;
+    if (mark !== null) {
+      var assisted = markAssist(state, v.vx, v.vy, shot, mark);
+      lv = assisted.vx; lw = assisted.vy;
+    }
     state.bird.x = SLING_X; state.bird.y = SLING_Y;
-    state.bird.vx = v.vx; state.bird.vy = v.vy;
+    state.bird.vx = lv; state.bird.vy = lw;
     state.bird.active = true;
+    state.fx = { age: 0, skillAt: cmd.skill === undefined ? null : cmd.skill, skilled: false, startBlocks: state.destroyedBlocks };
+    if (lvl) state.bird.lvl = lvl; else delete state.bird.lvl;
+    if (shot === 'classic') delete state.bird.shot;
+    else state.bird.shot = shot;
     state.shotsUsed++;
     state.phase = 'flight';
-    state.log.push({ id: cmd.id != null ? String(cmd.id) : ('c' + state.log.length), type: 'launch', vx: v.vx, vy: v.vy });
+    var entry = { id: cmd.id != null ? String(cmd.id) : ('c' + state.log.length), type: 'launch', vx: v.vx, vy: v.vy };
+    if (shot !== 'classic') entry.shot = shot;
+    if (lvl) entry.lvl = lvl;
+    if (mark !== null) entry.mark = mark;
+    if (cmd.skill !== undefined) entry.skill = cmd.skill;
+    state.log.push(entry);
     return { ok: true };
   }
 
@@ -176,7 +322,11 @@
     var events = [];
 
     if (bird.active) {
-      bird.vy -= GRAVITY * STEP;
+      if (state.fx.skillAt === state.fx.age && !state.fx.skilled) fireSkill(state, events);
+      state.fx.age++;
+      var profile = shotProfile(bird.shot) || SHOTS.classic;
+      var radius = profile.radius;
+      bird.vy -= GRAVITY * profile.gravity * STEP;
       bird.x += bird.vx * STEP;
       bird.y += bird.vy * STEP;
 
@@ -184,9 +334,10 @@
       for (i = 0; i < state.blocks.length; i++) {
         b = state.blocks[i];
         if (!b.alive) continue;
-        if (circleHitsBlock(bird.x, bird.y, BIRD_R, b)) {
+        if (circleHitsBlock(bird.x, bird.y, radius, b)) {
           var speed = Math.sqrt(bird.vx * bird.vx + bird.vy * bird.vy);
-          var dmg = speed * 6;
+          var mu = matchup(profile, b.mat);
+          var dmg = speed * 6 * profile.impact * mu.dmg * (1 + 0.06 * (bird.lvl || 0));
           b.hp -= dmg;
           events.push({ type: 'impact', id: b.id, dmg: dmg });
           if (b.hp <= 0) {
@@ -194,7 +345,7 @@
             state.destroyedBlocks++;
             events.push({ type: 'block-down', id: b.id, mat: b.mat });
           }
-          bird.vx *= 0.45; bird.vy *= 0.45;
+          bird.vx *= mu.keep; bird.vy *= mu.keep;
         }
       }
       // bird vs targets
@@ -202,7 +353,7 @@
         t = state.targets[i];
         if (!t.alive) continue;
         var dx = bird.x - t.x, dy = bird.y - t.y;
-        var rr = BIRD_R + t.r;
+        var rr = radius + t.r;
         if (dx * dx + dy * dy < rr * rr) {
           t.alive = false;
           state.destroyedTargets++;
@@ -210,15 +361,15 @@
         }
       }
       // ground
-      if (bird.y < BIRD_R) {
-        bird.y = BIRD_R;
+      if (bird.y < radius) {
+        bird.y = radius;
         if (Math.abs(bird.vy) > 1.2) bird.vy = -bird.vy * 0.25;
         else bird.vy = 0;
         bird.vx *= 0.86;
       }
       // settle / out of bounds
       var bs = Math.sqrt(bird.vx * bird.vx + bird.vy * bird.vy);
-      if ((bs < REST_SPEED && bird.y <= BIRD_R + 0.01) ||
+      if ((bs < REST_SPEED && bird.y <= radius + 0.01) ||
           bird.x > WORLD_MAX_X || bird.x < WORLD_MIN_X) {
         bird.active = false;
       }
@@ -286,7 +437,17 @@
     if (state.phase === 'flight' && !bird.active && !anyFalling) {
       var remaining = 0;
       for (i = 0; i < state.targets.length; i++) if (state.targets[i].alive) remaining++;
-      if (remaining === 0) {
+      if (state.fx.startBlocks >= 0 && state.destroyedBlocks - state.fx.startBlocks >= 3 && state.charge < 1) {
+        state.charge = 1;
+        events.push({ type: 'charge' });
+      }
+      state.fx.startBlocks = state.destroyedBlocks;
+      if (remaining === 0 && state.next && state.stage < state.next.length) {
+        state.carry += deadBlockScore(state);
+        buildStage(state, state.next[state.stage]);
+        state.phase = 'aim';
+        events.push({ type: 'stage', stage: state.stage });
+      } else if (remaining === 0) {
         state.over = true; state.won = true;
         state.phase = 'over'; state.reason = 'targets-cleared';
         events.push({ type: 'win' });
@@ -341,6 +502,7 @@
     for (var i = 0; i < state.blocks.length; i++) {
       if (!state.blocks[i].alive) blocks += MAT[state.blocks[i].mat].score;
     }
+    blocks += state.carry || 0;
     var shotsBonus = state.won ? (state.shots - state.shotsUsed) * SHOT_BONUS : 0;
     return {
       targets: targets,
@@ -362,7 +524,10 @@
 
   // ---- serialization / replay ------------------------------------------------------
   function serialize(state) {
-    return JSON.stringify({
+    var extra = {};
+    if (state.stage) { extra.stage = state.stage; extra.carry = state.carry; }
+    if (state.charge) extra.charge = state.charge;
+    return JSON.stringify(Object.assign({}, extra, {
       version: state.version, seed: state.seed, index: state.index,
       shots: state.shots, shotsUsed: state.shotsUsed, tick: state.tick,
       phase: state.phase, over: state.over, won: state.won, reason: state.reason,
@@ -374,7 +539,7 @@
       targets: state.targets.map(function (t) { return { id: t.id, alive: t.alive }; }),
       destroyedBlocks: state.destroyedBlocks, destroyedTargets: state.destroyedTargets,
       log: state.log
-    });
+    }));
   }
   function r3(v) { return Math.round(v * 1000) / 1000; }
 
@@ -383,6 +548,10 @@
   function deserialize(level, json) {
     var d = JSON.parse(json);
     var state = createState(level); // rebuild full geometry from versioned content
+    state.version = d.version;
+    for (var si = 0; si < (d.stage || 0) && state.next && si < state.next.length; si++) buildStage(state, state.next[si]);
+    state.carry = d.carry || 0;
+    state.charge = d.charge || 0;
     state.shotsUsed = d.shotsUsed; state.tick = d.tick; state.phase = d.phase;
     state.over = d.over; state.won = d.won; state.reason = d.reason;
     state.invalidActions = d.invalidActions || 0;
@@ -403,15 +572,26 @@
   }
 
   // Replay envelope: { version, seed, index, initialHash, commands, hashes, result }
+  function supportsReplayVersion(version) {
+    return version === RULES_VERSION || version === CLASSIC_REPLAY_VERSION;
+  }
+
   function replay(level, envelope) {
+    if (!supportsReplayVersion(envelope.version)) return { ok: false, reason: 'stale-version' };
     var state = createState(level);
+    state.version = envelope.version;
     var initialHash = hash(state);
     if (envelope.initialHash && envelope.initialHash !== initialHash) {
       return { ok: false, reason: 'initial-hash-mismatch' };
     }
     var periodic = [];
     for (var i = 0; i < envelope.commands.length; i++) {
-      var r = applyCommand(state, envelope.commands[i]);
+      var command = envelope.commands[i];
+      if (envelope.version === CLASSIC_REPLAY_VERSION && command &&
+          (command.shot !== undefined || command.skill !== undefined || command.mark !== undefined || command.lvl !== undefined || command.type === 'shake')) {
+        return { ok: false, reason: 'illegal-command-at-' + i };
+      }
+      var r = applyCommand(state, command);
       if (!r.ok) return { ok: false, reason: 'illegal-command-at-' + i };
       resolve(state);
       periodic.push(hash(state));
@@ -430,13 +610,14 @@
     RULES_VERSION: RULES_VERSION,
     GRAVITY: GRAVITY, STEP: STEP, SLING_X: SLING_X, SLING_Y: SLING_Y,
     BIRD_R: BIRD_R, MAX_PULL: MAX_PULL, LAUNCH_POWER: LAUNCH_POWER,
-    MAX_SPEED: MAX_SPEED, MAT: MAT,
+    MAX_SPEED: MAX_SPEED, MAT: MAT, SHOTS: SHOTS, shotProfile: shotProfile, matchup: matchup,
     TARGET_SCORE: TARGET_SCORE, SHOT_BONUS: SHOT_BONUS,
     mulberry32: mulberry32, fnv1a: fnv1a,
     createState: createState, legalActions: legalActions,
     validateLaunch: validateLaunch, applyCommand: applyCommand,
     step: step, tick: tick, resolve: resolve,
+    markAssist: markAssist, canSkill: canSkill, useSkill: useSkill,
     computeScore: computeScore, compareResults: compareResults,
-    serialize: serialize, deserialize: deserialize, hash: hash, replay: replay
+    serialize: serialize, deserialize: deserialize, hash: hash, replay: replay, supportsReplayVersion: supportsReplayVersion
   };
 });

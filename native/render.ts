@@ -30,11 +30,11 @@
 // phones, where the canvas sat between the top bar and the rails), framed
 // with setViewOffset. Rendering never touches the rules state.
 import {
-  ACESFilmicToneMapping, AdditiveBlending, BackSide, BoxGeometry, BufferAttribute, CanvasTexture, CircleGeometry, Color, ConeGeometry, CylinderGeometry, DataTexture, DirectionalLight, DodecahedronGeometry, DoubleSide, EquirectangularReflectionMapping, FloatType, Fog, Group, HemisphereLight, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshPhysicalMaterial, MeshStandardMaterial, NoColorSpace, PerspectiveCamera, PlaneGeometry, PMREMGenerator, PointsMaterial, Quaternion, RepeatWrapping, RGBAFormat, RoundedBoxGeometry, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, TorusGeometry, type OrthographicCamera, Vector2, Vector3, mergeGeometries, renderer, scene, type BufferGeometry, type Material, type Object3D, type Texture,
+  ACESFilmicToneMapping, AdditiveBlending, BackSide, BoxGeometry, BufferAttribute, CanvasTexture, CircleGeometry, Color, ConeGeometry, CylinderGeometry, DataTexture, DirectionalLight, DodecahedronGeometry, DoubleSide, EquirectangularReflectionMapping, FloatType, Fog, Group, HemisphereLight, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshPhysicalMaterial, MeshStandardMaterial, NoColorSpace, PerspectiveCamera, PlaneGeometry, PMREMGenerator, PointsMaterial, Quaternion, RepeatWrapping, RGBAFormat, RingGeometry, RoundedBoxGeometry, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, TorusGeometry, type OrthographicCamera, Vector2, Vector3, mergeGeometries, renderer, scene, type BufferGeometry, type Material, type Object3D, type Texture,
 } from "starhermit:scene";
 import { GPUParticleEmitter } from "starhermit:particles";
 import { OffscreenCanvas, type OffscreenCanvasRenderingContext2D } from "starhermit:canvas";
-import { Content, Rules, type Level, type Mat, type State, type Theme } from "./classic.ts";
+import { Content, Rules, type Level, type Mat, type Shot, type State, type Theme } from "./classic.ts";
 import type { Look } from "./quality.ts";
 
 const PI = Math.PI;
@@ -96,8 +96,12 @@ let gameGroup: Group | null = null;
 let blockMeshes: Mesh[] = [];
 let targetMeshes: Group[] = [];
 let bird: Group | null = null;
+let birdColors: { body: Lit; belly: Lit } | null = null;
+let nextShot: Shot = "classic", shownShot: Shot | null = null;
 let band: Group | null = null, bandL: Mesh | null = null, bandR: Mesh | null = null, pouch: Mesh | null = null;
 let arcDots: Mesh[] = [];
+let markRing: Mesh | null = null, markId: number | null = null;
+let winW = 1, winH = 1;
 let clouds: Mesh[] = [];
 let water: Mesh<MeshStandardMaterial | MeshLambertMaterial> | null = null;
 interface Anim { obj: Object3D; kind: "sway" | "breathe" | "bob" | "foam"; phase: number; r?: number }
@@ -450,7 +454,8 @@ function disposeScene(): void {
   water = null;
   envGroup = gameGroup = null;
   bird = band = null; bandL = bandR = pouch = null;
-  blockMeshes = []; targetMeshes = [];
+  birdColors = null; shownShot = null;
+  blockMeshes = []; targetMeshes = []; markRing = null;
 }
 
 /** Builds the whole scene for a level (round start, behind the title, a look change); `state` re-syncs it. */
@@ -602,6 +607,7 @@ export function buildLevel(lv: Level, state: State | null = null): void {
   body.castShadow = true;
   birdBody.add(body);
   const bellyMat = mat({ color: new Color(theme.accent).lerp(new Color(0xfff2dc), 0.6), roughness: 0.6 });
+  birdColors = { body: birdMat, belly: bellyMat };
   const belly = new Mesh(new SphereGeometry(Rules.BIRD_R * 0.78, seg(18, 8), seg(12, 6)), bellyMat);
   belly.position.set(0.07, -0.1, 0.1);
   belly.scale.set(0.9, 0.75, 0.8);
@@ -698,6 +704,10 @@ export function buildLevel(lv: Level, state: State | null = null): void {
     targetMeshes.push(g);
     animated.push({ obj: inner, kind: "breathe", phase: ti * 1.7, r: t.r });
   });
+  markRing = new Mesh(new RingGeometry(0.62, 0.74, 28), new MeshBasicMaterial({ color: new Color(1.4, 1.2, 0.4), transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false }));
+  markRing.visible = false;
+  markRing.position.z = 0.9;
+  game.add(markRing);
   scene.add(game);
   gameGroup = game;
 
@@ -802,10 +812,15 @@ export function showAim(dx: number, dy: number): void {
   strand(bandR, Rules.SLING_X + 0.43, Rules.SLING_Y + 0.04, px, py);
   pouch.position.set(px - 0.12, py, 0.02);
   band.visible = true;
-  let x = px, y = py, tvy = vy;
+  let vxx = vx, vyy = vy;
+  if (markId !== null && lastState && lastState.blocks[markId]?.alive) {
+    const a = Rules.markAssist(lastState, Math.round(vx * 100) / 100, Math.round(vy * 100) / 100, nextShot, markId);
+    vxx = a.vx; vyy = a.vy;
+  }
+  let x = px, y = py, tvy = vyy;
   const dt = 0.07;
   for (const dot of arcDots) {
-    tvy -= Rules.GRAVITY * dt; x += vx * dt; y += tvy * dt;
+    tvy -= Rules.GRAVITY * Rules.SHOTS[nextShot].gravity * dt; x += vxx * dt; y += tvy * dt;
     if (y < 0) { dot.visible = false; continue; }
     dot.visible = true;
     dot.position.set(x, y, 0);
@@ -817,11 +832,48 @@ export function hideAim(): void {
   for (const d of arcDots) d.visible = false;
   if (bird) bird.position.set(Rules.SLING_X, Rules.SLING_Y, 0);
 }
+export function setNextShot(shot: Shot): void { nextShot = shot; }
+/** The marked block (a ring on it); null clears. */
+export function setMark(id: number | null): void { markId = id; syncMark(); }
+function syncMark(): void {
+  if (!markRing) return;
+  const b = markId !== null ? lastState?.blocks[markId] : undefined;
+  markRing.visible = !!b && b.alive;
+  if (b) { markRing.position.x = b.x; markRing.position.y = b.y; markRing.scale.setScalar(Math.max(b.w, b.h, 0.8) / 0.9); }
+}
+/** The alive block under a window pixel (its centre projected, within its size plus a finger's slack), or null. */
+export function pickBlock(px: number, py: number): number | null {
+  if (!lastState) return null;
+  let best: number | null = null, bd = 1e9;
+  const v = new Vector3();
+  for (const b of lastState.blocks) {
+    if (!b.alive) continue;
+    v.set(b.x, b.y, 0).project(camera);
+    const cx = ((v.x + 1) / 2) * winW, cy = ((1 - v.y) / 2) * winH;
+    const e = new Vector3(b.x + b.w / 2, b.y + b.h / 2, 0).project(camera);
+    const hw = Math.abs(((e.x + 1) / 2) * winW - cx) + 14, hh = Math.abs(((1 - e.y) / 2) * winH - cy) + 14;
+    const dx = Math.abs(px - cx), dy = Math.abs(py - cy);
+    if (dx <= hw && dy <= hh && dx + dy < bd) { bd = dx + dy; best = b.id; }
+  }
+  return best;
+}
+
 /** Views from a rules snapshot (rendering consumes, never mutates). While aiming the pouch owns the bird's place. */
 export function sync(state: State): void {
   lastState = state;
   if (!bird) return;
-  if (!aiming) bird.position.set(state.bird.x, state.bird.y, 0);
+  if (markId !== null && !state.blocks[markId]?.alive) markId = null;
+  syncMark();
+  const ready = state.phase === "aim";
+  const shot = ready ? nextShot : state.bird.shot ?? "classic";
+  if (shot !== shownShot && birdColors) {
+    const color = shot === "glider" ? 0x49c5dd : shot === "heavy" ? 0xd46da3 : theme.accent;
+    birdColors.body.color.set(color);
+    birdColors.belly.color.set(color).lerp(new Color(0xfff2dc), 0.6);
+    bird.scale.setScalar(Rules.SHOTS[shot].radius / Rules.BIRD_R);
+    shownShot = shot;
+  }
+  if (!aiming) bird.position.set(ready ? Rules.SLING_X : state.bird.x, ready ? Rules.SLING_Y : state.bird.y, 0);
   state.blocks.forEach((b, i) => {
     const m = blockMeshes[i];
     if (!m) return;
@@ -912,6 +964,7 @@ export function update(dt: number, w: number, h: number, view: ViewRect): void {
     fitCamera(view, w, h);
   }
   dt = Math.min(0.1, dt);
+  winW = Math.max(1, w); winH = Math.max(1, h);
   time += dt;
   for (let i = effects.length - 1; i >= 0; i--) {
     const e = effects[i]!;

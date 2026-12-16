@@ -32,7 +32,7 @@ import { frame } from "starhermit:engine";
 import { bindings, primaryPointer, requestRebind } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
-import { Content, Rules, SessionMod } from "./classic.ts";
+import { Content, Rules, SessionMod, type Shot } from "./classic.ts";
 import { N, S, T, modeLabel } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import { account, actions, app, fresh, hudRects, inRound, later, leaderboardLine, session, startRound, undoEnabled, view } from "./main.ts";
@@ -49,13 +49,14 @@ const lastSize = new Map<string, number>();
 function textWidth(text: string, style: string, kind?: "button" | "heading"): number {
   return ui.measureText(text, { ...(kind ? { kind } : {}), style: [style] }).width / ui.preferences().scale;
 }
-interface Btn { id: string; text: string; style?: string; act: () => void; disabled?: boolean; name?: string }
+interface Btn { id: string; text: string; style?: string; act: () => void; disabled?: boolean; name?: string; selected?: boolean }
 const buttonWidth = (text: string, style: string): number => textWidth(text, style, "button") + 4;
 /** A button `width` wide (null: its text's); a label too long for it wraps inside; `name` differing from the text is its accessible name. */
 function button(b: Btn, width: number | null = null): void {
   const style = b.style ?? "btn";
   const opts: ui.ButtonOptions = {};
   if (b.disabled) opts.disabled = true;
+  if (b.selected !== undefined) opts.selected = b.selected;
   const s: ui.Style = width != null ? { width } : {};
   const weight = style === "btn-primary" ? "700" : "400";
   if (b.name && b.name !== b.text) {
@@ -117,6 +118,7 @@ function drawScreensImmediate(): void {
 const SYNC: Record<string, string> = {
   synced: N("Progress synced to cloud"), saving: N("Saving…"), offline: N("Cloud unavailable — local save"), local: N("Cloud unavailable — local save"),
 };
+const SHOT_CHOICES: [Shot, string][] = [["classic", "Pip"], ["glider", "Skim"], ["heavy", "Tuck"]];
 function hud(L: Layout): void {
   const f = frame(), sc = L.sc, sa = f.safeArea;
   const s = session.state;
@@ -172,6 +174,7 @@ function hud(L: Layout): void {
   const pauseText = L.tiny ? "❚❚" : `❚❚ ${T("Pause")}`;
   const trayBtns: Btn[] = [
     { id: "btn-skip", text: "⏩", name: T("Fast-forward resolution"), act: actions.skip, disabled: !live || session.screen !== "resolving" },
+    { id: "btn-shake", text: "💥", name: T("Shake the build"), act: actions.shake, disabled: !live || !(session.state && session.state.charge > 0 && session.screen === "active") },
     { id: "btn-undo", text: "↩", name: T("Undo shot (practice)"), act: actions.undo, disabled: !live || !undoEnabled() },
     { id: "btn-restart", text: "↻", name: T("Restart level"), act: actions.restart, disabled: !live || !session.level },
   ];
@@ -204,7 +207,8 @@ function hud(L: Layout): void {
   const hintRail = s && tut ? T(tut.text) : "";
   const score = s ? String(Rules.computeScore(s).total) : "";
   const shots = s ? String(s.shots - s.shotsUsed) : "";
-  const best = s && session.mode === "journey" ? String(session.progress.bestScores[s.index] || 0) : "";
+  const best = s && session.mode === "journey" ? String(session.progress.bestScores[s.index] || 0)
+    : s && session.mode === "weekly" && session.level ? String(session.progress.bestScores[`w${session.level.weeklyKey}`] || 0) : "";
   const leftItems: [string, string, boolean][] = [[T("Goal"), objective, false], [T("Targets"), targets, false]];
   if (!compact) leftItems.push([T("Hint"), hintRail, false]);
   const rightItems: [string, string, boolean][] = [[T("Score"), score, true], [T("Shots left"), shots, true], [T("Best"), best, false]];
@@ -260,6 +264,24 @@ function hud(L: Layout): void {
       place("rail-left", leftItems, lefty ? "end" : "start", wl, "start");
       place("rail-right", rightItems, lefty ? "start" : "end", wr, lefty ? "start" : "end");
     }
+  }
+
+  if (live && session.screen === "active" && session.mode !== "learn" && session.legal().canLaunch) {
+    const choicesWidth = Math.min(288, L.lw - 8);
+    const choiceWidth = (choicesWidth - 12) / SHOT_CHOICES.length;
+    const chooser = ui.place("shot-picker", {
+      anchor: "bottom-start", x: (L.lw - choicesWidth) / 2,
+      y: trayH + (phone ? (lastSize.get("rails") ?? 120) + 10 : 8),
+    }, () => {
+      ui.row("shot-choices", () => {
+        for (const [shot, name] of SHOT_CHOICES) {
+          const selected = shot === session.shot;
+          const lvl = session.shotLevel(shot);
+          button({ id: `shot-${shot}`, text: lvl ? `${name} ★${lvl}` : name, selected, style: selected ? "btn-primary" : "btn", act: () => actions.selectShot(shot) }, choiceWidth);
+        }
+      }, { width: choicesWidth, spacing: 6, justify: "center", align: "center" });
+    });
+    rect(chooser);
   }
 
   // the screen-reader board model (#sr-board): a concise description over the playfield
@@ -366,6 +388,7 @@ const MODES: { id: string; title: string; desc: string; act: () => void }[] = [
   { id: "learn", title: N("Learn"), desc: N("Interactive lessons, one rule at a time. ~2 min. Unranked."), act: () => actions.learn() },
   { id: "journey", title: N("Journey"), desc: N("45 authored stages with rising difficulty. Progress saved."), act: () => actions.journey() },
   { id: "daily", title: N("Daily Challenge"), desc: N("One shared seed per UTC day. Ranked board."), act: () => actions.daily() },
+  { id: "weekly", title: N("Weekly Set"), desc: N("Three structures per UTC week. Fewer shots score more."), act: () => actions.weekly() },
   { id: "practice", title: N("Practice"), desc: N("Any stage, undo allowed, unranked."), act: () => actions.practice() },
   { id: "challenge", title: N("Challenge"), desc: N("Tighter shot limits on hard layouts. Unranked."), act: () => actions.challenge() },
 ];
@@ -424,6 +447,7 @@ function helpPanel(w: number): void {
   const cards: [string, string][] = [
     [T("Aim"), T("Drag back from the slingshot pouch — pull down and left to send the shot up and to the right. The dotted arc previews your shot.")],
     [T("Launch"), launch],
+    [T("Skills"), T("Tap in mid-air for a skill. Tap a block to mark it; toppling three blocks with one shot earns a shake.")],
     [T("Collapse"), T("Knock out supports; falling blocks crush the green Bumbles. Clear every target before shots run out.")],
     [T("Materials"), T("Ice (pale, smooth) breaks easily, wood (brown) is sturdy, stone (grey) is tough.")],
     [T("Keyboard"), keys],
@@ -526,7 +550,7 @@ void SessionMod;
 
 export function drawScreens(): void {
   if (!(app.overlay === "help")) { drawScreensImmediate(); return; }
-  const actions = ["aim_left","aim_right","aim_up","aim_down","launch","pause","skip","restart","undo"];
+  const actions = ["aim_left","aim_right","aim_up","aim_down","launch","pause","skip","restart","undo","shake"];
   const version = JSON.stringify([(app as any).settings ?? (app as any).options ?? {}, (platform as any).options ?? {}, actions.map((action) => bindings(action))]);
   ui.retain!("help-screen", version, drawScreensImmediate);
 }

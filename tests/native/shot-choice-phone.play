@@ -1,0 +1,35 @@
+# Choose and launch two alternate shots by finger, then use Practice undo.
+# viewport 390x844@2
+until 600 Daily Challenge
+frames 20
+touch =Journey
+until 120 Journey stages
+frames 10
+touch =Back
+until 120 Select a mode
+frames 10
+touch =Practice
+until 120 Practice stages
+frames 10
+touch =Stage 1
+until 180 =Skim
+frames 20
+touch =Skim
+until 120 Skim: longer flight, lighter hit.
+save skim-selected
+swipe 50% 50% 46% 50% 20
+until 120 Shots used 1
+save skim-flight
+frames 375
+until 300 =Tuck
+frames 10
+touch =Tuck
+until 120 Tuck: shorter flight, harder hit.
+save tuck-selected
+swipe 50% 50% 46% 50% 20
+until 120 Shots used 2
+save tuck-flight
+frames 375
+touch =Undo shot (practice)
+until 120 Shots used 1
+save shot-undone

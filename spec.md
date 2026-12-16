@@ -42,6 +42,7 @@ Score goal completion, remaining shots, and optional collectibles. Results show 
 - **Learn:** interactive lessons introduce one rule at a time and require the player to perform the action.
 - **Journey:** authored progression with gradually combined mechanics and periodic mastery stages.
 - **Daily:** one shared seed and ruleset per UTC day, synchronized to platform time.
+- **Weekly Set:** one shared three-structure round per UTC week (`makeWeekly`): clearing a structure brings the next with fresh shots, and fewer shots used score more (the unused-shot bonus). The week's best score is kept in the progress document (`bestScores`, key `w<week>`); Weekly is not posted to the leaderboard.
 - **Practice:** selectable difficulty, restart, undo where rules permit, and no effect on competitive rating.
 - **Challenge:** constrained goals such as move limits, speed targets, altered layouts, or restricted tools.
 - **Score chase:** asynchronous global and friends comparisons using validated seeds and rulesets.
@@ -62,7 +63,7 @@ Every transition has one owner and an explicit reason. Backgrounding pauses solo
 
 ## 3. Implementation on the StarHermit engine
 
-Sky Sling is a StarHermit engine **script game** (TypeScript on host API 1.55), pinned in `starhermit.txt` to the published engine 1.55.0 with `engine.minor=55` (three.js r185 parity) and the capabilities `platform`, `storage` and `clipboard`. The same package plays natively in the StarHermit client and in browsers through the engine's web runtime: `launch=index.html` is the loader `npm run package` writes (with `starhermit-files.json`, the file index), so both are regenerated after every change.
+Sky Sling is a StarHermit engine **script game** (TypeScript on host API 1.62), pinned in `starhermit.txt` to the published engine 1.62.0 with `engine.minor=62` (three.js r185 parity) and the capabilities `platform`, `storage` and `clipboard`. The same package plays natively in the StarHermit client and in browsers through the engine's web runtime: `launch=index.html` is the loader `npm run package` writes (with `starhermit-files.json`, the file index), so both are regenerated after every change.
 
 ### Files
 
@@ -84,12 +85,25 @@ Sky Sling is a StarHermit engine **script game** (TypeScript on host API 1.55), 
 | `skip` | S (fast-forward a shot in flight) | right shoulder | ⏩ |
 | `restart` | R | Select | ↻ |
 | `undo` | U (Practice) | West (X) | ↩ |
+| `shake` | Q | North (Y) | 💥 |
 
 Pressing or touching anywhere on the island (outside the HUD) and dragging pulls the pouch back: the pull is the drag distance at 14 m per playfield height, capped at 2.6 m, and the shot leaves opposite to it at 7.5 m/s per metre; the bird, band and the dotted arc follow the drag, a pull under 0.3 m is a tap (no launch). Keyboard and pad aim keep their velocity between shots and rounds (starting at vx 9, vy 7); held aim keys repeat after half a second at 30 a second, on fixed steps; Timing assist halves the step. Launch commands carry an identifier derived from the round state, so a repeated commit of the same shot is rejected. Players rebind keys and pads in the runtime's Options (the old camelCase action names became snake_case; bindings saved under the old names do not carry over).
 
+### Shots, skills and the build
+
+Three shots are chosen before each launch (Pip, Skim, Tuck; not in Learn). **Material matchups:** Skim does triple damage to ice and keeps 80% of its speed through wood; Tuck does 1.8× damage to stone; Pip is unchanged. **Unused-shot bonus:** a won round adds 500 per shot still in the queue and the results list it as its own line.
+
+- **Mid-air skill:** one tap (or the launch key) while a shot flies fires its skill: Pip bursts forward (×1.35 speed), Skim reels every block within 4 m toward itself (up to 0.6 m, so supports give way and the tower comes apart), Tuck drops straight down. The tap is stamped on the launch entry of the replay log as the 1/120 s step it fired at (`skill`), so replays repeat it.
+- **Target marker:** a tap (a pull under 0.3 m) on a block marks it with a ring; tapping it again clears it. The next launch bends halfway toward the angle that lands the same speed on the block's centre (`markAssist`), the dotted arc shows the bent flight, and the launch entry logs `mark`.
+- **Shake:** toppling three or more blocks with one shot earns one charge. The 💥 tray button (key Q, pad North) spends it in the aim phase: every block loses 40% of its health and every raised block is rattled loose to fall. It is logged as a `shake` command.
+- **Character levels:** every four stages cleared (Journey, Daily, Weekly, Challenge) with a shot as the last launch raise it one level, to 3; each level adds 6% impact. The level is shown as ★N on the shot's button and logged on the launch as `lvl`; the counters (`classicClears`, `gliderClears`, `heavyClears`) are in the progress document and merge by their maximum.
+- **Boss structures:** every ninth Journey stage (a mastery stage) ends on a larger second structure (`level.next`). Clearing the first brings it in with fresh shots (the `stage` event rebuilds the island's blocks and targets); block score of the first structure is carried (`carry`) and the stars count both. The same chaining builds the Weekly Set.
+
+Rules version 4 adds these fields to the launch command and the shake command; version 3 envelopes (Pip only, no extras) still replay. Content version 4 carries the boss stages.
+
 ### Screens and layouts
 
-The island always draws behind the HUD and the panels. The **HUD**: a top bar (☰ menu — pauses a round, the title, the mode chip, the player's name when signed in, the cloud-save line — "Progress synced to cloud", "Saving…" or "Cloud unavailable — local save" — and ? help), the Goal / Targets / Hint rail and the Score / Shots left / Best rail, and the bottom bar (❚❚ Pause, the hint line that also shows the sound captions and the keyboard aim, ⏩ fast-forward, ↩ undo in Practice, ↻ restart). A concise board model ("Board: N of M targets standing, …") is a screen-reader target over the playfield. **Panels** (one at a time, over the island, as the old overlays): title (Play — the furthest unlocked Journey stage, Daily Challenge, Journey, Settings, How to Play, Sign in with StarHermit / Invite a friend, the Journey progress line), the mode list (Learn, Journey, Daily Challenge, Practice, Challenge; reached from the stage grid's Back), the stage grid (45 stages with stars; Journey unlocks one past the furthest cleared, Practice opens all), How to play (rule cards with the player's current keys and the gamepad), Pause (Resume, Restart, Help, Settings, Leave round), Settings and the results (title, points, the Targets / Blocks / Unused-shot bonus breakdown, Journey stars, the newest achievement, the ranked note, the leaderboard line and top ten, Retry, Next stage when won, Menu). Escape is each panel's way back (resume from Pause); a scrolling panel keeps its closing button pinned below its body.
+The island always draws behind the HUD and the panels. The **HUD**: a top bar (☰ menu — pauses a round, the title, the mode chip, the player's name when signed in, the cloud-save line — "Progress synced to cloud", "Saving…" or "Cloud unavailable — local save" — and ? help), the Goal / Targets / Hint rail and the Score / Shots left / Best rail, and the bottom bar (❚❚ Pause, the hint line that also shows the sound captions and the keyboard aim, ⏩ fast-forward, 💥 shake when charged, ↩ undo in Practice, ↻ restart). A concise board model ("Board: N of M targets standing, …") is a screen-reader target over the playfield. **Panels** (one at a time, over the island, as the old overlays): title (Play — the furthest unlocked Journey stage, Daily Challenge, Journey, Settings, How to Play, Sign in with StarHermit / Invite a friend, the Journey progress line), the mode list (Learn, Journey, Daily Challenge, Weekly Set, Practice, Challenge; reached from the stage grid's Back), the stage grid (45 stages with stars; Journey unlocks one past the furthest cleared, Practice opens all), How to play (rule cards with the player's current keys and the gamepad), Pause (Resume, Restart, Help, Settings, Leave round), Settings and the results (title, points, the Targets / Blocks / Unused-shot bonus breakdown, Journey stars, the newest achievement, the ranked note, the leaderboard line and top ten, Retry, Next stage when won, Menu). Escape is each panel's way back (resume from Pause); a scrolling panel keeps its closing button pinned below its body.
 
 Layouts follow the window's logical size, as the old media queries did: **wide** (≥ 1024 px: the rails under the top bar, dividers and the Hint section), **compact** (the rails at the bottom corners above the bottom bar, smaller text, no Hint), **landscape phones** (≤ 500 px tall: compact rails under the top bar, tighter panels) and **portrait phones** (≤ 640 px wide: the bars on panel backgrounds, the island between them and the two rails side by side under it; ≤ 420 px the Pause button shows its glyph only). Left-handed controls swap the rails. The runtime's UI scale and text size replace `ui-scale.js` and the old Larger text option.
 
@@ -201,9 +215,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 Cosmetic particle emitters use native GPU particles with automatic CPU fallback on devices or graphics tiers without GPU particle support.
 
-## Engine 1.55.0
+## Engine 1.62.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -213,4 +227,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On engine 1.62.0 (host API minor 62), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
